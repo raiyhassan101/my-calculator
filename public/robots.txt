@@ -1,0 +1,16 @@
+User-agent: *
+Allow: /
+
+# Disallow admin and API endpoints
+Disallow: /admin/
+Disallow: /api/
+Disallow: /*?calculator=
+
+# Allow all calculator pages
+Allow: /calculators/
+
+# Sitemap location
+Sitemap: /sitemap.xml
+
+# Crawl delay for polite crawling
+Crawl-delay: 1

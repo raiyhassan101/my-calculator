@@ -1,19 +1,46 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import SEOHead from '../../components/SEOHead';
-const PostCalculationPrompt = React.lazy(() => import('../../components/PostCalculationPrompt'));
-const InternalLinking = React.lazy(() => import('../../components/InternalLinking'));
-const FAQ = React.lazy(() => import('../../components/FAQ'));
-import { Building2, DollarSign, Calendar, TrendingUp } from 'lucide-react';
+import PaymentChart from '../../components/PaymentChart';
+import PostCalculationPrompt from '../../components/PostCalculationPrompt';
+import InternalLinking from '../../components/InternalLinking';
+import FAQ from '../../components/FAQ';
+import { generatePaymentSchedule, exportToCSV, createChartData, CSVExportData } from '../../utils/csvExport';
+import { Building2, DollarSign, Calendar, TrendingUp, Download } from 'lucide-react';
 
 const BusinessLoanCalculator: React.FC = () => {
   const [loanAmount, setLoanAmount] = useState<number>(100000);
   const [interestRate, setInterestRate] = useState<number>(8.5);
   const [loanTerm, setLoanTerm] = useState<number>(5);
   const [results, setResults] = useState<any>(null);
+  const [chartData, setChartData] = useState<any[]>([]);
+  const [paymentSchedule, setPaymentSchedule] = useState<any[]>([]);
 
   const calculateBusinessLoan = () => {
+    // Input validation
+    if (loanAmount <= 0 || interestRate < 0 || loanTerm <= 0) {
+      setResults(null);
+      return;
+    }
+
     const monthlyRate = interestRate / 100 / 12;
     const numPayments = loanTerm * 12;
+    
+    // Handle zero interest rate case
+    if (interestRate === 0) {
+      const monthlyPayment = loanAmount / numPayments;
+      const annualPayment = monthlyPayment * 12;
+      
+      setResults({
+        monthlyPayment: monthlyPayment,
+        annualPayment: annualPayment,
+        totalInterest: 0,
+        totalCost: loanAmount,
+        monthlyInterestCost: 0,
+        effectiveAnnualRate: 0
+      });
+      return;
+    }
     
     const monthlyPayment = (loanAmount * (monthlyRate * Math.pow(1 + monthlyRate, numPayments))) / 
                           (Math.pow(1 + monthlyRate, numPayments) - 1);
@@ -35,6 +62,33 @@ const BusinessLoanCalculator: React.FC = () => {
     };
 
     setResults(newResults);
+
+    // Generate payment schedule for chart and CSV
+    const schedule = generatePaymentSchedule(loanAmount, interestRate, loanTerm, 0);
+    setPaymentSchedule(schedule);
+    setChartData(createChartData(schedule));
+  };
+
+  const handleCSVDownload = () => {
+    if (!paymentSchedule.length) return;
+
+    const csvData: CSVExportData = {
+      calculatorType: 'business',
+      loanDetails: {
+        amount: loanAmount,
+        rate: interestRate,
+        term: loanTerm,
+        startDate: new Date()
+      },
+      schedule: paymentSchedule,
+      summary: {
+        totalPayments: paymentSchedule.length,
+        totalInterest: results?.totalInterest || 0,
+        totalAmount: results?.totalCost || 0
+      }
+    };
+
+    exportToCSV(csvData);
   };
 
   useEffect(() => {
@@ -249,8 +303,32 @@ const BusinessLoanCalculator: React.FC = () => {
                 linkPath="/calculators/heloc-calculator"
               />
             )}
+
+            {/* CSV Download Button */}
+            {results && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  onClick={handleCSVDownload}
+                  className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition-colors"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Download Payment Schedule (CSV)
+                </button>
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Payment Visualization Chart */}
+        {results && chartData.length > 0 && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
+            <PaymentChart 
+              data={chartData} 
+              calculatorType="business"
+              title="Business Loan Payment Visualization"
+            />
+          </div>
+        )}
 
         {/* Educational Content */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
@@ -298,14 +376,10 @@ const BusinessLoanCalculator: React.FC = () => {
           </article>
 
           <h2 className="text-2xl font-bold text-gray-900 mt-12 mb-6">Business Loan Calculator Frequently Asked Questions</h2>
-          <Suspense fallback={<div className="h-24" />}> 
-            <FAQ items={faqItems} />
-          </Suspense>
-          <Suspense fallback={<div className="h-24" />}> 
-            <InternalLinking relatedCalculators={relatedCalculators} />
-          </Suspense>
+          <FAQ items={faqItems} />
+          <InternalLinking relatedCalculators={relatedCalculators} />
           <div className="mt-8 text-sm text-gray-600">
-            Looking for a deeper walkthrough? See our <a href="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</a>.
+            Looking for a deeper walkthrough? See our <Link to="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</Link>.
           </div>
         </div>
       </div>

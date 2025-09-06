@@ -1,9 +1,13 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import SEOHead from '../../components/SEOHead';
-const PostCalculationPrompt = React.lazy(() => import('../../components/PostCalculationPrompt'));
-const InternalLinking = React.lazy(() => import('../../components/InternalLinking'));
-const FAQ = React.lazy(() => import('../../components/FAQ'));
-import { Car, DollarSign, Calendar, Percent } from 'lucide-react';
+import PaymentChart from '../../components/PaymentChart';
+import PostCalculationPrompt from '../../components/PostCalculationPrompt';
+import InternalLinking from '../../components/InternalLinking';
+import FAQ from '../../components/FAQ';
+import { generatePaymentSchedule, exportToCSV, createChartData, CSVExportData } from '../../utils/csvExport';
+import { useDebounce } from '../../utils/useDebounce';
+import { Car, DollarSign, Calendar, Percent, Download } from 'lucide-react';
 
 const AutoLoanCalculator: React.FC = () => {
   const [vehiclePrice, setVehiclePrice] = useState<number>(35000);
@@ -12,16 +16,50 @@ const AutoLoanCalculator: React.FC = () => {
   const [loanTerm, setLoanTerm] = useState<number>(5);
   const [tradeValue, setTradeValue] = useState<number>(0);
   const [results, setResults] = useState<any>(null);
+  const [paymentSchedule, setPaymentSchedule] = useState<any[]>([]);
 
-  const calculateAutoLoan = () => {
-    const loanAmount = vehiclePrice - downPayment - tradeValue;
-    const monthlyRate = interestRate / 100 / 12;
-    const numPayments = loanTerm * 12;
+  // Memoized chart data for performance
+  const chartData = useMemo(() => {
+    return createChartData(paymentSchedule);
+  }, [paymentSchedule]);
+
+  // Debounced values for performance
+  const debouncedVehiclePrice = useDebounce(vehiclePrice, 150);
+  const debouncedDownPayment = useDebounce(downPayment, 150);
+  const debouncedInterestRate = useDebounce(interestRate, 150);
+  const debouncedLoanTerm = useDebounce(loanTerm, 150);
+  const debouncedTradeValue = useDebounce(tradeValue, 150);
+
+  const calculateAutoLoan = useCallback(() => {
+    const loanAmount = debouncedVehiclePrice - debouncedDownPayment - debouncedTradeValue;
     
-    const monthlyPayment = loanAmount > 0 
-      ? (loanAmount * (monthlyRate * Math.pow(1 + monthlyRate, numPayments))) / 
-        (Math.pow(1 + monthlyRate, numPayments) - 1)
-      : 0;
+    // Input validation
+    if (debouncedVehiclePrice <= 0 || debouncedInterestRate < 0 || debouncedLoanTerm <= 0 || loanAmount <= 0 || 
+        isNaN(debouncedVehiclePrice) || isNaN(debouncedInterestRate) || isNaN(debouncedLoanTerm) || isNaN(debouncedDownPayment) || isNaN(debouncedTradeValue)) {
+      setResults(null);
+      setPaymentSchedule([]);
+      return;
+    }
+
+    const monthlyRate = debouncedInterestRate / 100 / 12;
+    const numPayments = debouncedLoanTerm * 12;
+    
+    // Handle zero interest rate case
+    if (debouncedInterestRate === 0) {
+      const monthlyPayment = loanAmount / numPayments;
+      setResults({
+        loanAmount: loanAmount,
+        monthlyPayment: monthlyPayment,
+        totalInterest: 0,
+        totalCost: loanAmount,
+        totalUpfront: debouncedDownPayment + debouncedTradeValue,
+        totalOwnershipCost: debouncedVehiclePrice
+      });
+      return;
+    }
+    
+    const monthlyPayment = (loanAmount * (monthlyRate * Math.pow(1 + monthlyRate, numPayments))) / 
+        (Math.pow(1 + monthlyRate, numPayments) - 1);
 
     const totalCost = monthlyPayment * numPayments;
     const totalInterest = totalCost - loanAmount;
@@ -33,15 +71,41 @@ const AutoLoanCalculator: React.FC = () => {
       totalInterest: totalInterest,
       totalCost: totalCost,
       totalUpfront: totalUpfront,
-      totalOwnershipCost: vehiclePrice + totalInterest
+      totalOwnershipCost: debouncedVehiclePrice + totalInterest
     };
 
     setResults(newResults);
+
+    // Generate payment schedule for chart and CSV
+    const schedule = generatePaymentSchedule(loanAmount, debouncedInterestRate, debouncedLoanTerm, 0);
+    setPaymentSchedule(schedule);
+  }, [debouncedVehiclePrice, debouncedDownPayment, debouncedInterestRate, debouncedLoanTerm, debouncedTradeValue]);
+
+  const handleCSVDownload = () => {
+    if (!paymentSchedule.length) return;
+
+    const csvData: CSVExportData = {
+      calculatorType: 'auto',
+      loanDetails: {
+        amount: vehiclePrice - downPayment - tradeValue,
+        rate: interestRate,
+        term: loanTerm,
+        startDate: new Date()
+      },
+      schedule: paymentSchedule,
+      summary: {
+        totalPayments: paymentSchedule.length,
+        totalInterest: results?.totalInterest || 0,
+        totalAmount: results?.totalCost || 0
+      }
+    };
+
+    exportToCSV(csvData);
   };
 
   useEffect(() => {
     calculateAutoLoan();
-  }, [vehiclePrice, downPayment, interestRate, loanTerm, tradeValue]);
+  }, [calculateAutoLoan]);
 
   const structuredData = [
     {
@@ -289,8 +353,32 @@ const AutoLoanCalculator: React.FC = () => {
                 linkPath="/calculators/personal-loan-calculator"
               />
             )}
+
+            {/* CSV Download Button */}
+            {results && results.loanAmount > 0 && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  onClick={handleCSVDownload}
+                  className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition-colors"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Download Payment Schedule (CSV)
+                </button>
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Payment Visualization Chart */}
+        {results && results.loanAmount > 0 && chartData.length > 0 && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
+            <PaymentChart 
+              data={chartData} 
+              calculatorType="auto"
+              title="Auto Loan Payment Visualization"
+            />
+          </div>
+        )}
 
         {/* Educational Content */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
@@ -355,14 +443,10 @@ const AutoLoanCalculator: React.FC = () => {
           </article>
 
           <h2 className="text-2xl font-bold text-gray-900 mt-12 mb-6">Auto Loan Calculator Questions Answered</h2>
-          <Suspense fallback={<div className="h-24" />}> 
-            <FAQ items={faqItems} />
-          </Suspense>
-          <Suspense fallback={<div className="h-24" />}> 
-            <InternalLinking relatedCalculators={relatedCalculators} />
-          </Suspense>
+          <FAQ items={faqItems} />
+          <InternalLinking relatedCalculators={relatedCalculators} />
           <div className="mt-8 text-sm text-gray-600">
-            Looking for a deeper walkthrough? See our <a href="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</a>.
+            Looking for a deeper walkthrough? See our <Link to="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</Link>.
           </div>
         </div>
       </div>

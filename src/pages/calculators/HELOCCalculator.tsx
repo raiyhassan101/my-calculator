@@ -1,9 +1,12 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import SEOHead from '../../components/SEOHead';
-const PostCalculationPrompt = React.lazy(() => import('../../components/PostCalculationPrompt'));
-const InternalLinking = React.lazy(() => import('../../components/InternalLinking'));
-const FAQ = React.lazy(() => import('../../components/FAQ'));
-import { Home, DollarSign, Calendar, TrendingDown } from 'lucide-react';
+import PaymentChart from '../../components/PaymentChart';
+import PostCalculationPrompt from '../../components/PostCalculationPrompt';
+import InternalLinking from '../../components/InternalLinking';
+import FAQ from '../../components/FAQ';
+import { generateHELOCSchedule, exportToCSV, createChartData, CSVExportData } from '../../utils/csvExport';
+import { Home, DollarSign, Calendar, TrendingDown, Download } from 'lucide-react';
 
 const HELOCCalculator: React.FC = () => {
   const [homeValue, setHomeValue] = useState<number>(500000);
@@ -12,46 +15,109 @@ const HELOCCalculator: React.FC = () => {
   const [interestRate, setInterestRate] = useState<number>(7.5);
   const [drawPeriod, setDrawPeriod] = useState<number>(10);
   const [repaymentPeriod, setRepaymentPeriod] = useState<number>(20);
+  const [drawAmount, setDrawAmount] = useState<number>(0);
   const [results, setResults] = useState<any>(null);
+  const [chartData, setChartData] = useState<any[]>([]);
+  const [paymentSchedule, setPaymentSchedule] = useState<any[]>([]);
 
   const calculateHELOC = () => {
+    // Input validation
+    if (homeValue <= 0 || mortgageBalance < 0 || interestRate < 0 || drawPeriod <= 0 || repaymentPeriod <= 0) {
+      setResults(null);
+      return;
+    }
+
     const equity = homeValue - mortgageBalance;
     const maxLoan = (homeValue * (ltv / 100)) - mortgageBalance;
     const availableCredit = Math.max(0, maxLoan);
     
-    // Interest-only payment during draw period (assume using 50% of available credit)
-    const drawAmount = availableCredit * 0.5;
+    // Use user-specified draw amount, capped at available credit
+    const actualDrawAmount = Math.min(drawAmount || (availableCredit * 0.5), availableCredit);
     const monthlyRate = interestRate / 100 / 12;
-    const interestOnlyPayment = drawAmount * monthlyRate;
+    
+    // Handle zero interest rate case
+    if (interestRate === 0) {
+      const repaymentMonths = repaymentPeriod * 12;
+      const principalPayment = actualDrawAmount / repaymentMonths;
+      
+      setResults({
+        currentEquity: equity,
+        availableCredit: availableCredit,
+        drawAmount: actualDrawAmount,
+        interestOnlyPayment: 0,
+        principalAndInterestPayment: principalPayment,
+        totalInterest: 0,
+        totalCost: actualDrawAmount,
+        ltvRatio: ((mortgageBalance + actualDrawAmount) / homeValue) * 100
+      });
+      return;
+    }
+    
+    const interestOnlyPayment = actualDrawAmount * monthlyRate;
     
     // Principal + interest payment during repayment period
     const repaymentMonths = repaymentPeriod * 12;
-    const principalAndInterestPayment = drawAmount > 0 
-      ? (drawAmount * (monthlyRate * Math.pow(1 + monthlyRate, repaymentMonths))) / 
+    const principalAndInterestPayment = actualDrawAmount > 0 
+      ? (actualDrawAmount * (monthlyRate * Math.pow(1 + monthlyRate, repaymentMonths))) / 
         (Math.pow(1 + monthlyRate, repaymentMonths) - 1)
       : 0;
 
     const totalDrawPeriodCost = interestOnlyPayment * drawPeriod * 12;
     const totalRepaymentCost = principalAndInterestPayment * repaymentMonths;
-    const totalInterest = totalDrawPeriodCost + totalRepaymentCost - drawAmount;
+    const totalInterest = totalDrawPeriodCost + totalRepaymentCost - actualDrawAmount;
 
     const newResults = {
       currentEquity: equity,
       availableCredit: availableCredit,
-      drawAmount: drawAmount,
+      drawAmount: actualDrawAmount,
       interestOnlyPayment: interestOnlyPayment,
       principalAndInterestPayment: principalAndInterestPayment,
       totalInterest: totalInterest,
-      totalCost: drawAmount + totalInterest,
-      ltvRatio: ((mortgageBalance + drawAmount) / homeValue) * 100
+      totalCost: actualDrawAmount + totalInterest,
+      ltvRatio: ((mortgageBalance + actualDrawAmount) / homeValue) * 100
     };
 
     setResults(newResults);
+
+    // Generate payment schedule for chart and CSV
+    const schedule = generateHELOCSchedule(
+      homeValue, 
+      mortgageBalance, 
+      ltv, 
+      interestRate, 
+      drawPeriod, 
+      repaymentPeriod, 
+      actualDrawAmount
+    );
+    setPaymentSchedule(schedule);
+    setChartData(createChartData(schedule));
+  };
+
+  const handleCSVDownload = () => {
+    if (!paymentSchedule.length) return;
+
+    const csvData: CSVExportData = {
+      calculatorType: 'heloc',
+      loanDetails: {
+        amount: results?.drawAmount || 0,
+        rate: interestRate,
+        term: drawPeriod + repaymentPeriod,
+        startDate: new Date()
+      },
+      schedule: paymentSchedule,
+      summary: {
+        totalPayments: paymentSchedule.length,
+        totalInterest: results?.totalInterest || 0,
+        totalAmount: results?.totalCost || 0
+      }
+    };
+
+    exportToCSV(csvData);
   };
 
   useEffect(() => {
     calculateHELOC();
-  }, [homeValue, mortgageBalance, ltv, interestRate, drawPeriod, repaymentPeriod]);
+  }, [homeValue, mortgageBalance, ltv, interestRate, drawPeriod, repaymentPeriod, drawAmount]);
 
   const structuredData = [
     {
@@ -249,6 +315,24 @@ const HELOCCalculator: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Amount to Draw (Leave blank for 50% of available credit)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-3 text-gray-500">$</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={drawAmount}
+                      onChange={(e) => setDrawAmount(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full pl-8 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors"
+                      placeholder="0"
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* Results */}
@@ -329,8 +413,32 @@ const HELOCCalculator: React.FC = () => {
                 linkPath="/calculators/personal-loan-calculator"
               />
             )}
+
+            {/* CSV Download Button */}
+            {results && results.availableCredit > 0 && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  onClick={handleCSVDownload}
+                  className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition-colors"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Download Payment Schedule (CSV)
+                </button>
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Payment Visualization Chart */}
+        {results && chartData.length > 0 && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
+            <PaymentChart 
+              data={chartData} 
+              calculatorType="heloc"
+              title="HELOC Payment Visualization"
+            />
+          </div>
+        )}
 
         {/* Educational Content */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
@@ -405,14 +513,10 @@ const HELOCCalculator: React.FC = () => {
           </article>
 
           <h2 className="text-2xl font-bold text-gray-900 mt-12 mb-6">HELOC Calculator Expert Answers</h2>
-          <Suspense fallback={<div className="h-24" />}> 
-            <FAQ items={faqItems} />
-          </Suspense>
-          <Suspense fallback={<div className="h-24" />}> 
-            <InternalLinking relatedCalculators={relatedCalculators} />
-          </Suspense>
+          <FAQ items={faqItems} />
+          <InternalLinking relatedCalculators={relatedCalculators} />
           <div className="mt-8 text-sm text-gray-600">
-            Looking for a deeper walkthrough? See our <a href="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</a>.
+            Looking for a deeper walkthrough? See our <Link to="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</Link>.
           </div>
         </div>
       </div>

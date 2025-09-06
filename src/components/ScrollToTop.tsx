@@ -5,12 +5,11 @@ const ScrollToTop = () => {
   const { pathname } = useLocation();
 
   useEffect(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    // Scroll to top when pathname changes
+    window.scrollTo(0, 0);
   }, [pathname]);
 
   return null;
 };
 
 export default ScrollToTop;
-
-

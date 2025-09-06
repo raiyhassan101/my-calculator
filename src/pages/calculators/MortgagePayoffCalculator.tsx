@@ -1,10 +1,13 @@
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import SEOHead from '../../components/SEOHead';
-import React, { useState, useEffect, Suspense } from 'react';
-const PostCalculationPrompt = React.lazy(() => import('../../components/PostCalculationPrompt'));
-const InternalLinking = React.lazy(() => import('../../components/InternalLinking'));
-const FAQ = React.lazy(() => import('../../components/FAQ'));
-import { Calculator, DollarSign, Calendar, TrendingUp } from 'lucide-react';
+import PaymentChart from '../../components/PaymentChart';
+import PostCalculationPrompt from '../../components/PostCalculationPrompt';
+import InternalLinking from '../../components/InternalLinking';
+import FAQ from '../../components/FAQ';
+import { generatePaymentSchedule, generateMortgagePaymentSchedule, exportToCSV, createChartData, CSVExportData } from '../../utils/csvExport';
+import { useDebounce } from '../../utils/useDebounce';
+import { Calculator, DollarSign, Calendar, TrendingUp, Download } from 'lucide-react';
 
 const MortgagePayoffCalculator: React.FC = () => {
   const [loanAmount, setLoanAmount] = useState<number>(300000);
@@ -12,26 +15,70 @@ const MortgagePayoffCalculator: React.FC = () => {
   const [loanTerm, setLoanTerm] = useState<number>(30);
   const [extraPayment, setExtraPayment] = useState<number>(0);
   const [results, setResults] = useState<any>(null);
+  const [paymentSchedule, setPaymentSchedule] = useState<any[]>([]);
 
-  const calculateMortgage = () => {
-    const monthlyRate = interestRate / 100 / 12;
-    const numPayments = loanTerm * 12;
+  // Memoized chart data for performance
+  const chartData = useMemo(() => {
+    return createChartData(paymentSchedule);
+  }, [paymentSchedule]);
+
+  // Debounced values for performance
+  const debouncedLoanAmount = useDebounce(loanAmount, 150);
+  const debouncedInterestRate = useDebounce(interestRate, 150);
+  const debouncedLoanTerm = useDebounce(loanTerm, 150);
+  const debouncedExtraPayment = useDebounce(extraPayment, 150);
+
+  const calculateMortgage = useCallback(() => {
+    // Input validation
+    if (debouncedLoanAmount <= 0 || debouncedInterestRate < 0 || debouncedLoanTerm <= 0 || 
+        isNaN(debouncedLoanAmount) || isNaN(debouncedInterestRate) || isNaN(debouncedLoanTerm)) {
+      setResults(null);
+      setPaymentSchedule([]);
+      return;
+    }
+
+    const monthlyRate = debouncedInterestRate / 100 / 12;
+    const numPayments = debouncedLoanTerm * 12;
+    
+    // Handle zero interest rate case
+    if (debouncedInterestRate === 0) {
+      const monthlyPayment = debouncedLoanAmount / numPayments;
+      const totalMonthlyPayment = monthlyPayment + debouncedExtraPayment;
+      const months = Math.ceil(debouncedLoanAmount / totalMonthlyPayment);
+      
+      setResults({
+        monthlyPayment: monthlyPayment,
+        totalMonthlyPayment: totalMonthlyPayment,
+        monthsToPayoff: months,
+        yearsToPayoff: Math.floor(months / 12),
+        remainingMonths: months % 12,
+        totalInterest: 0,
+        totalCost: debouncedLoanAmount,
+        interestSaved: 0,
+        timeSaved: numPayments - months,
+        standardInterest: 0
+      });
+      return;
+    }
     
     // Standard monthly payment
-    const monthlyPayment = (loanAmount * (monthlyRate * Math.pow(1 + monthlyRate, numPayments))) / 
+    const monthlyPayment = (debouncedLoanAmount * (monthlyRate * Math.pow(1 + monthlyRate, numPayments))) / 
                           (Math.pow(1 + monthlyRate, numPayments) - 1);
 
     // With extra payment
-    const totalMonthlyPayment = monthlyPayment + extraPayment;
+    const totalMonthlyPayment = monthlyPayment + debouncedExtraPayment;
     
     // Calculate payoff with extra payments
-    let balance = loanAmount;
+    let balance = debouncedLoanAmount;
     let months = 0;
     let totalInterest = 0;
 
-    while (balance > 0 && months < numPayments) {
+    while (balance > 0.01 && months < numPayments) {
       const interestPayment = balance * monthlyRate;
       const principalPayment = Math.min(totalMonthlyPayment - interestPayment, balance);
+      
+      // Prevent infinite loop if payment is less than interest
+      if (principalPayment <= 0) break;
       
       totalInterest += interestPayment;
       balance -= principalPayment;
@@ -40,7 +87,7 @@ const MortgagePayoffCalculator: React.FC = () => {
 
     // Standard loan calculations
     const standardTotalCost = monthlyPayment * numPayments;
-    const standardInterest = standardTotalCost - loanAmount;
+    const standardInterest = standardTotalCost - debouncedLoanAmount;
 
     const newResults = {
       monthlyPayment: monthlyPayment,
@@ -49,18 +96,50 @@ const MortgagePayoffCalculator: React.FC = () => {
       yearsToPayoff: Math.floor(months / 12),
       remainingMonths: months % 12,
       totalInterest: totalInterest,
-      totalCost: loanAmount + totalInterest,
+      totalCost: debouncedLoanAmount + totalInterest,
       interestSaved: standardInterest - totalInterest,
       timeSaved: numPayments - months,
       standardInterest: standardInterest
     };
 
     setResults(newResults);
+
+    // Generate payment schedule for chart and CSV using actual calculated results
+    try {
+      const schedule = generateMortgagePaymentSchedule(debouncedLoanAmount, debouncedInterestRate, debouncedLoanTerm, debouncedExtraPayment, newResults);
+      setPaymentSchedule(schedule);
+    } catch (error) {
+      console.error('Error generating payment schedule:', error);
+      setPaymentSchedule([]);
+    }
+  }, [debouncedLoanAmount, debouncedInterestRate, debouncedLoanTerm, debouncedExtraPayment]);
+
+  const handleCSVDownload = () => {
+    if (!results || !paymentSchedule.length) return;
+
+    const csvData: CSVExportData = {
+      calculatorType: 'mortgage',
+      loanDetails: {
+        amount: loanAmount,
+        rate: interestRate,
+        term: loanTerm,
+        extraPayment: extraPayment,
+        startDate: new Date()
+      },
+      schedule: paymentSchedule,
+      summary: {
+        totalPayments: results.monthsToPayoff,
+        totalInterest: results.totalInterest,
+        totalAmount: results.totalCost
+      }
+    };
+
+    exportToCSV(csvData);
   };
 
   useEffect(() => {
     calculateMortgage();
-  }, [loanAmount, interestRate, loanTerm, extraPayment]);
+  }, [calculateMortgage]);
 
   const structuredData = [
     {
@@ -292,8 +371,32 @@ const MortgagePayoffCalculator: React.FC = () => {
                 linkPath="/calculators/heloc-calculator"
               />
             )}
+
+            {/* CSV Download Button */}
+            {results && (
+              <div className="mt-6 flex justify-center">
+                <button
+                  onClick={handleCSVDownload}
+                  className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition-colors"
+                >
+                  <Download className="h-4 w-4 mr-2" />
+                  Download Payment Schedule (CSV)
+                </button>
+              </div>
+            )}
           </div>
         </div>
+
+        {/* Payment Visualization Chart */}
+        {results && chartData.length > 0 && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
+            <PaymentChart 
+              data={chartData} 
+              calculatorType="mortgage"
+              title="Mortgage Payment Visualization"
+            />
+          </div>
+        )}
 
         {/* Educational Content */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-12">
@@ -357,16 +460,12 @@ const MortgagePayoffCalculator: React.FC = () => {
 
           {/* FAQ Section */}
           <h2 className="text-2xl font-bold text-gray-900 mt-12 mb-6">Frequently Asked Questions About Mortgage Payoff Calculations</h2>
-          <Suspense fallback={<div className="h-24" />}> 
-            <FAQ items={faqItems} />
-          </Suspense>
+          <FAQ items={faqItems} />
 
           {/* Related Calculators */}
-          <Suspense fallback={<div className="h-24" />}> 
-            <InternalLinking relatedCalculators={relatedCalculators} />
-          </Suspense>
+          <InternalLinking relatedCalculators={relatedCalculators} />
           <div className="mt-8 text-sm text-gray-600">
-            Looking for a deeper walkthrough? See our <a href="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</a>.
+            Looking for a deeper walkthrough? See our <Link to="/loan-calculation-guide" className="text-blue-600 hover:underline">complete loan calculation guide</Link>.
           </div>
         </div>
       </div>
